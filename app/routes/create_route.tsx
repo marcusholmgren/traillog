@@ -63,7 +63,7 @@ export default function CreateRoute() {
       try {
         setIsLoading(true);
         const savedWaypoints = await getSavedWaypoints();
-        setWaypoints(savedWaypoints.reverse()); // Show newest first
+        setWaypoints(savedWaypoints); // Already newest first
         setError(null);
       } catch (err) {
         console.error("Error fetching saved waypoints:", err);

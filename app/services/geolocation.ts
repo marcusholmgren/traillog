@@ -163,3 +163,112 @@ export function getCurrentPosition(
     navigator.geolocation.getCurrentPosition(resolve, reject, options);
   });
 }
+
+export interface AcquirePositionOptions {
+  /** Resolve as soon as a fix at least this accurate (meters) arrives. Default 25 m. */
+  desiredAccuracy?: number;
+  /**
+   * Give up waiting for `desiredAccuracy` after this many ms and resolve with the
+   * best fix seen so far (or reject with TIMEOUT if there was none). Default 60 s:
+   * without network-assisted GPS (off-grid), a cold first fix often takes 30-90 s.
+   */
+  maxWait?: number;
+  /** Called with every fix received while waiting (for live accuracy feedback). */
+  onProgress?: (position: GeolocationPosition) => void;
+  signal?: AbortSignal;
+}
+
+export class PositionError extends Error {
+  constructor(
+    message: string,
+    public readonly code: "PERMISSION_DENIED" | "POSITION_UNAVAILABLE" | "TIMEOUT" | "UNSUPPORTED" | "ABORTED"
+  ) {
+    super(message);
+    this.name = "PositionError";
+  }
+}
+
+/**
+ * Acquires a GPS position robustly for outdoor use.
+ *
+ * Uses watchPosition (not a single getCurrentPosition with a short timeout) so
+ * the receiver keeps refining its fix. Transient TIMEOUT / POSITION_UNAVAILABLE
+ * errors while waiting are ignored; only PERMISSION_DENIED fails immediately.
+ */
+export function acquirePosition(options: AcquirePositionOptions = {}): Promise<GeolocationPosition> {
+  const { desiredAccuracy = 25, maxWait = 60_000, onProgress, signal } = options;
+
+  return new Promise((resolve, reject) => {
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      reject(new PositionError("Geolocation is not supported by your browser.", "UNSUPPORTED"));
+      return;
+    }
+    if (signal?.aborted) {
+      reject(new PositionError("Location request was cancelled.", "ABORTED"));
+      return;
+    }
+
+    let best: GeolocationPosition | null = null;
+    let lastError: GeolocationPositionError | null = null;
+    let settled = false;
+
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      navigator.geolocation.clearWatch(watchId);
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      fn();
+    };
+
+    const onAbort = () =>
+      finish(() => reject(new PositionError("Location request was cancelled.", "ABORTED")));
+
+    const watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        if (!best || position.coords.accuracy <= best.coords.accuracy) {
+          best = position;
+        }
+        onProgress?.(position);
+        if (position.coords.accuracy <= desiredAccuracy) {
+          finish(() => resolve(position));
+        }
+      },
+      (error) => {
+        lastError = error;
+        if (error.code === error.PERMISSION_DENIED) {
+          finish(() =>
+            reject(
+              new PositionError(
+                "Location access was denied. Enable location for this site in your browser settings.",
+                "PERMISSION_DENIED"
+              )
+            )
+          );
+        }
+        // TIMEOUT / POSITION_UNAVAILABLE are transient outdoors: keep waiting.
+      },
+      { enableHighAccuracy: true, maximumAge: 0 }
+    );
+
+    const timer = setTimeout(() => {
+      finish(() => {
+        if (best) {
+          resolve(best);
+        } else {
+          const unavailable = lastError !== null && lastError.code === lastError.POSITION_UNAVAILABLE;
+          reject(
+            new PositionError(
+              unavailable
+                ? "Position unavailable. Move to open sky and try again, or enter coordinates manually."
+                : "No GPS fix yet. Move to open sky and try again, or enter coordinates manually.",
+              unavailable ? "POSITION_UNAVAILABLE" : "TIMEOUT"
+            )
+          );
+        }
+      });
+    }, maxWait);
+
+    signal?.addEventListener("abort", onAbort);
+  });
+}

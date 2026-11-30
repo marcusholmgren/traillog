@@ -1,8 +1,8 @@
-import React, { useEffect, useState, Suspense } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
-import "leaflet-compass";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import {
+  Circle,
   MapContainer,
   Marker,
   TileLayer,
@@ -12,310 +12,357 @@ import {
   LayersControl,
 } from "react-leaflet";
 import {
+  getRouteById,
   getSavedWaypoints,
+  getWaypointImageBlob,
   waypointsToGeoJSON,
   type Waypoint,
 } from "~/services/db";
-import type { Feature, Point, LineString } from "geojson";
+import type { Feature, FeatureCollection, LineString, Point, Polygon } from "geojson";
+import { useCompassHeading } from "~/hooks/useCompassHeading";
+// Bundle Leaflet's marker images so they are precached and work offline.
+import markerIcon from "leaflet/dist/images/marker-icon.png";
+import markerIcon2x from "leaflet/dist/images/marker-icon-2x.png";
+import markerShadow from "leaflet/dist/images/marker-shadow.png";
 
-// Fix for default icon issue with webpack/vite
 if (typeof window !== "undefined") {
-  // TODO: This is a hacky way to extend the L.Control namespace.
-  // Consider using a more robust solution like @types/leaflet-compass if available.
-  if (!(L.Control as any).Compass) {
-    (L.Control as any).Compass =
-      (L.Control as any).Compass ||
-      class Compass extends L.Control {
-        constructor(options?: any) {
-          super(options);
-        }
-      };
-  }
-  delete (L.Icon.Default.prototype as any)._getIconUrl;
+  delete (L.Icon.Default.prototype as unknown as { _getIconUrl?: unknown })._getIconUrl;
   L.Icon.Default.mergeOptions({
-    iconRetinaUrl:
-      "https://unpkg.com/leaflet@1.7.1/dist/images/marker-icon-2x.png",
-    iconUrl: "https://unpkg.com/leaflet@1.7.1/dist/images/marker-icon.png",
-    shadowUrl: "https://unpkg.com/leaflet@1.7.1/dist/images/marker-shadow.png",
+    iconRetinaUrl: markerIcon2x,
+    iconUrl: markerIcon,
+    shadowUrl: markerShadow,
   });
 }
 
 type UserPosition = {
   longitude: number;
   latitude: number;
+  accuracy?: number;
 };
+
+type RouteFeature = Feature<LineString | Polygon, { name?: string }>;
+
+/** Shown only when the user has never granted location access. */
+const FALLBACK_POSITION: UserPosition = { latitude: 51.505, longitude: -0.09 };
 
 // --- Components ---
 
-/**
- * A controller component to interact with the map instance.
- * Must be rendered as a child of <MapContainer>.
- */
-function MapController({
-  routeGeoJSON,
-}: {
-  routeGeoJSON: GeoJSON.Feature<GeoJSON.LineString | GeoJSON.Polygon> | null;
-}) {
+/** Fits the map to the displayed route. Must be rendered inside <MapContainer>. */
+function FitToRoute({ route }: { route: RouteFeature | null }) {
   const map = useMap();
-
   useEffect(() => {
-    if (routeGeoJSON) {
-      const bounds = L.geoJSON(routeGeoJSON).getBounds();
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [50, 50] });
-      }
+    if (!route) return;
+    const bounds = L.geoJSON(route).getBounds();
+    if (bounds.isValid()) {
+      map.fitBounds(bounds, { padding: [50, 50] });
     }
-
-    // Add compass control
-    const compassControl = new (L.Control as any).Compass({
-      autoActive: true,
-      showDigit: true,
-    });
-    map.addControl(compassControl);
-
-    // Clean up compass control on component unmount
-    return () => {
-      map.removeControl(compassControl);
-    };
-  }, [map, routeGeoJSON]);
-
-  return null; // This component does not render anything itself
+  }, [map, route]);
+  return null;
 }
 
 /**
- * Renders the actual map, including user location, waypoints, and routes.
- * This component is wrapped in <MapContainer> by its parent.
+ * Builds popup content with DOM APIs (never innerHTML) so names/notes from
+ * imported files cannot inject script. The photo is loaded lazily on open.
  */
-function ActualMap({ userPosition }: { userPosition: UserPosition }) {
-  const [searchParams] = useSearchParams();
-  const [waypointsGeoJSON, setWaypointsGeoJSON] =
-    useState<GeoJSON.FeatureCollection<GeoJSON.Point, Waypoint> | null>(null);
-  const [routeToDisplayGeoJSON, setRouteToDisplayGeoJSON] =
-    useState<GeoJSON.Feature<GeoJSON.LineString | GeoJSON.Polygon> | null>(
-      null
-    );
-  const [routeName, setRouteName] = useState<string | null>(null);
+export function buildWaypointPopup(
+  waypoint: Waypoint,
+  onEdit: (id: number) => void
+): HTMLElement {
+  const root = document.createElement("div");
 
-  useEffect(() => {
-    // Logic for displaying a specific route from URL params
-    const waypointsParam = searchParams.get("waypoints");
-    const nameParam = searchParams.get("routeName");
+  const title = document.createElement("b");
+  title.textContent = waypoint.name || "Waypoint";
+  root.appendChild(title);
 
-    if (waypointsParam) {
-      setRouteName(nameParam || "Route");
-      try {
-        const coordinatePairs = waypointsParam.split(";").map((pairStr) => {
-          const parts = pairStr.split(",");
-          if (parts.length !== 2) throw new Error("Invalid coordinate pair");
-          return [parseFloat(parts[0]), parseFloat(parts[1])]; // lon, lat
-        });
+  if (waypoint.notes) {
+    const notes = document.createElement("div");
+    notes.textContent = waypoint.notes;
+    notes.style.whiteSpace = "pre-wrap";
+    root.appendChild(notes);
+  }
 
-        if (coordinatePairs.length >= 2) {
-          const lineStringGeom: GeoJSON.LineString = {
-            type: "LineString",
-            coordinates: coordinatePairs,
-          };
-          const routeFeature: GeoJSON.Feature<GeoJSON.LineString> = {
-            type: "Feature",
-            properties: nameParam ? { name: nameParam } : {},
-            geometry: lineStringGeom,
-          };
-          setRouteToDisplayGeoJSON(routeFeature);
-        } else {
-          setRouteToDisplayGeoJSON(null);
-        }
-      } catch (e) {
-        console.error("Error parsing waypoints from URL:", e);
-        setRouteToDisplayGeoJSON(null);
+  if (waypoint.hasImage) {
+    const img = document.createElement("img");
+    img.alt = `${waypoint.name || "Waypoint"} image`;
+    img.style.cssText =
+      "max-width:150px;max-height:100px;object-fit:cover;margin-top:5px;border-radius:4px;display:none;";
+    img.dataset.waypointImage = String(waypoint.id);
+    root.appendChild(img);
+  }
+
+  const link = document.createElement("a");
+  link.href = `${import.meta.env.BASE_URL}waypoints/edit/${waypoint.id}`;
+  link.textContent = "Edit Waypoint";
+  link.style.cssText = "margin-top:5px;display:block;";
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    onEdit(waypoint.id);
+  });
+  root.appendChild(link);
+
+  return root;
+}
+
+function WaypointsLayer({ waypoints }: { waypoints: Waypoint[] }) {
+  const navigate = useNavigate();
+  const geojson = useMemo(
+    () => waypointsToGeoJSON(waypoints) as FeatureCollection<Point, Waypoint>,
+    [waypoints]
+  );
+
+  const byId = useMemo(() => new Map(waypoints.map((w) => [w.id, w])), [waypoints]);
+
+  const onEachFeature = (feature: Feature<Point, Waypoint>, layer: L.Layer) => {
+    const waypoint = feature.properties && byId.get(feature.properties.id);
+    if (!waypoint) return;
+    const content = buildWaypointPopup(waypoint, (id) => navigate(`/waypoints/edit/${id}`));
+    layer.bindPopup(content);
+    let objectUrl: string | null = null;
+    layer.on("popupopen", async () => {
+      const img = content.querySelector<HTMLImageElement>("img[data-waypoint-image]");
+      if (!img || objectUrl) return;
+      const blob = await getWaypointImageBlob(waypoint.id);
+      if (blob) {
+        objectUrl = URL.createObjectURL(blob);
+        img.src = objectUrl;
+        img.style.display = "block";
       }
-    } else {
-      setRouteToDisplayGeoJSON(null);
-    }
-
-    // Fetch and display all saved waypoints
-    async function fetchAndSetWaypoints() {
-      try {
-        const waypoints = await getSavedWaypoints();
-        const geojsonData = waypointsToGeoJSON(
-          waypoints
-        ) as GeoJSON.FeatureCollection<GeoJSON.Point, Waypoint>;
-        setWaypointsGeoJSON(geojsonData);
-      } catch (error) {
-        console.error("Failed to load waypoints for map:", error);
-      }
-    }
-
-    fetchAndSetWaypoints();
-  }, [searchParams]);
-
-  const onEachWaypointFeature = (
-    feature: Feature<Point, Waypoint>,
-    layer: L.Layer
-  ) => {
-    if (feature.properties) {
-      let popupContent = `<b>${feature.properties.name || "Waypoint"}</b>`;
-      if (feature.properties.notes) {
-        popupContent += `<br />${feature.properties.notes}`;
-      }
-      if (feature.properties.imageDataUrl) {
-        popupContent += `<br /><img src="${
-          feature.properties.imageDataUrl
-        }" alt="${
-          feature.properties.name || "Waypoint"
-        } image" style="max-width: 150px; max-height: 100px; object-fit: cover; margin-top: 5px; border-radius: 4px;" />`;
-      }
-      popupContent += `<br /><a href="${
-        import.meta.env.BASE_URL
-      }waypoints/edit/${
-        feature.properties.id
-      }" style="margin-top: 5px; display: inline-block;">Edit Waypoint</a>`;
-      layer.bindPopup(popupContent);
-    }
+    });
+    layer.on("remove", () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    });
   };
 
-  const centerPosition: [number, number] = [
-    userPosition.latitude,
-    userPosition.longitude,
-  ];
+  return <GeoJSON key={waypoints.map((w) => w.id).join(",")} data={geojson} onEachFeature={onEachFeature} />;
+}
+
+function CompassControl() {
+  const { heading, status, start, stop } = useCompassHeading();
+  if (status === "unsupported") return null;
+
+  const active = status === "active";
+  let label = "Compass";
+  if (status === "denied") label = "Compass blocked";
+  else if (active) label = heading !== null ? `${Math.round(heading)}° magnetic` : "No compass data";
 
   return (
-    <MapContainer center={centerPosition} zoom={13} className="h-full w-full">
+    <button
+      type="button"
+      onClick={active ? stop : start}
+      aria-pressed={active}
+      data-testid="compass-control"
+      className="absolute bottom-6 left-3 z-[1000] flex items-center gap-2 rounded-lg bg-white/90 px-3 py-2 text-sm font-medium text-slate-800 shadow ring-1 ring-slate-300 dark:bg-zinc-800/90 dark:text-white"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        className="h-6 w-6"
+        aria-hidden="true"
+        style={{ transform: `rotate(${active && heading !== null ? -heading : 0}deg)` }}
+      >
+        <polygon points="12,2 16,12 12,10 8,12" fill="#dc2626" />
+        <polygon points="12,22 8,12 12,14 16,12" fill="#64748b" />
+      </svg>
+      {label}
+    </button>
+  );
+}
+
+/** Renders the map with the user's location, saved waypoints and an optional route. */
+function ActualMap({
+  userPosition,
+  hasFix,
+}: {
+  userPosition: UserPosition;
+  hasFix: boolean;
+}) {
+  const [searchParams] = useSearchParams();
+  const [waypoints, setWaypoints] = useState<Waypoint[] | null>(null);
+  const [route, setRoute] = useState<RouteFeature | null>(null);
+  const routeIdParam = searchParams.get("routeId");
+
+  useEffect(() => {
+    let cancelled = false;
+    getSavedWaypoints()
+      .then((w) => {
+        if (!cancelled) setWaypoints(w);
+      })
+      .catch((error) => console.error("Failed to load waypoints for map:", error));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const routeId = routeIdParam ? Number(routeIdParam) : NaN;
+    if (!Number.isInteger(routeId)) {
+      setRoute(null);
+      return;
+    }
+    getRouteById(routeId)
+      .then((r) => {
+        if (cancelled) return;
+        setRoute(
+          r ? { type: "Feature", properties: { name: r.name }, geometry: r.geometry } : null
+        );
+      })
+      .catch((error) => console.error("Failed to load route for map:", error));
+    return () => {
+      cancelled = true;
+    };
+  }, [routeIdParam]);
+
+  // MapContainer's center is only used on first render; capture it once.
+  const initialCenter = useRef<[number, number]>([userPosition.latitude, userPosition.longitude]);
+  const position: [number, number] = [userPosition.latitude, userPosition.longitude];
+
+  return (
+    <MapContainer center={initialCenter.current} zoom={13} className="h-full w-full">
       <LayersControl position="topright">
         <LayersControl.BaseLayer checked name="OpenStreetMap">
           <TileLayer
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            crossOrigin="anonymous"
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
           />
         </LayersControl.BaseLayer>
         <LayersControl.BaseLayer name="Satellite">
           <TileLayer
             url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+            crossOrigin="anonymous"
             attribution="Tiles &copy; Esri"
           />
         </LayersControl.BaseLayer>
         <LayersControl.BaseLayer name="Topographic">
           <TileLayer
             url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png"
+            crossOrigin="anonymous"
             attribution='Map data: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'
           />
         </LayersControl.BaseLayer>
       </LayersControl>
 
-      <Marker position={centerPosition}>
-        <Popup>You are here.</Popup>
-      </Marker>
-
-      {waypointsGeoJSON && (
-        <GeoJSON
-          data={waypointsGeoJSON}
-          onEachFeature={onEachWaypointFeature}
-        />
+      {hasFix && (
+        <>
+          <Marker position={position}>
+            <Popup>
+              You are here
+              {userPosition.accuracy !== undefined && ` (±${Math.round(userPosition.accuracy)} m)`}.
+            </Popup>
+          </Marker>
+          {userPosition.accuracy !== undefined && (
+            <Circle
+              center={position}
+              radius={userPosition.accuracy}
+              pathOptions={{ color: "#2563eb", weight: 1, fillOpacity: 0.1 }}
+            />
+          )}
+        </>
       )}
 
-      {routeToDisplayGeoJSON && (
+      {waypoints && <WaypointsLayer waypoints={waypoints} />}
+
+      {route && (
         <GeoJSON
-          key={JSON.stringify(routeToDisplayGeoJSON.geometry)} // Use entire geometry for key
-          data={routeToDisplayGeoJSON}
-          style={(feature) => {
-            if (feature?.geometry.type === "Polygon") {
-              return {
-                color: "blue",
-                weight: 2,
-                opacity: 0.5,
-                fillColor: "lightblue",
-                fillOpacity: 0.3,
-              };
-            }
-            return { color: "red", weight: 4, opacity: 0.8 }; // Default for LineString
-          }}
+          key={JSON.stringify(route.geometry)}
+          data={route}
+          style={(feature) =>
+            feature?.geometry.type === "Polygon"
+              ? { color: "blue", weight: 2, opacity: 0.5, fillColor: "lightblue", fillOpacity: 0.3 }
+              : { color: "red", weight: 4, opacity: 0.8 }
+          }
         >
-          {routeName && <Popup>{routeName}</Popup>}
+          {route.properties.name && <Popup>{route.properties.name}</Popup>}
         </GeoJSON>
       )}
 
-      <MapController routeGeoJSON={routeToDisplayGeoJSON} />
+      <FitToRoute route={route} />
     </MapContainer>
   );
 }
 
-/**
- * The main page component that handles geolocation and renders the map.
- */
+/** The main page component that handles geolocation and renders the map. */
 export default function MapPage() {
   const [position, setPosition] = useState<UserPosition | null>(null);
-  const [heading, setHeading] = useState<number | null>(null);
+  const [hasFix, setHasFix] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
 
   useEffect(() => {
     if (!navigator.geolocation) {
       setError("Geolocation is not supported by your browser.");
+      setPosition(FALLBACK_POSITION);
       setLoading(false);
       return;
     }
 
+    let gotFix = false;
+
     const successHandler = (location: GeolocationPosition) => {
+      gotFix = true;
       setPosition({
         latitude: location.coords.latitude,
         longitude: location.coords.longitude,
+        accuracy: location.coords.accuracy,
       });
-      setHeading(location.coords.heading);
+      setHasFix(true);
+      setError(null);
+      setStale(false);
       setLoading(false);
     };
 
     const errorHandler = (err: GeolocationPositionError) => {
       if (err.code === err.PERMISSION_DENIED) {
-        setError(
-          "Location access denied. Please enable location services to see the map."
-        );
-      } else {
-        setError(`Error getting location: ${err.message}`);
+        setError("Location access denied. Please enable location services to see the map.");
+        if (!gotFix) setPosition(FALLBACK_POSITION);
+        setLoading(false);
+        return;
       }
-      // Fallback to a default location if user denies permission
-      setPosition({ latitude: 51.505, longitude: -0.09 });
-      setLoading(false);
+      // TIMEOUT / POSITION_UNAVAILABLE are transient outdoors: keep the last
+      // known fix and flag it as stale instead of moving the user elsewhere.
+      if (gotFix) {
+        setStale(true);
+      } else {
+        setError("Waiting for GPS fix… move to open sky if this takes long.");
+      }
     };
 
-    const watchId = navigator.geolocation.watchPosition(
-      successHandler,
-      errorHandler,
-      {
-        enableHighAccuracy: true,
-        timeout: 10000,
-        maximumAge: 0,
+    const geolocation = navigator.geolocation;
+    const watchId = geolocation.watchPosition(successHandler, errorHandler, {
+      enableHighAccuracy: true,
+      maximumAge: 0,
+      timeout: 30_000,
+    });
+
+    // If no fix arrives for a while, show the map anyway (saved waypoints are still useful).
+    const showMapTimer = setTimeout(() => {
+      if (!gotFix) {
+        setPosition((p) => p ?? FALLBACK_POSITION);
+        setLoading(false);
       }
-    );
+    }, 15_000);
 
     return () => {
-      navigator.geolocation.clearWatch(watchId);
+      geolocation.clearWatch(watchId);
+      clearTimeout(showMapTimer);
     };
   }, []);
 
-  if (loading) {
-    return <p>Loading location...</p>;
+  if (loading || !position) {
+    return <p>{error ?? "Loading location..."}</p>;
   }
 
-  if (error && !position) {
-    return <p style={{ color: "red" }}>{error}</p>;
-  }
-
-  // ... (rest of the imports and component code)
-
-  // Inside MapPage component, before the return statement for when position is available:
-
-  if (position) {
-    return (
-      <div className="relative w-[90vw] md:w-[96vw] lg:w-[70vw] xl:w-[76vw] 2xl:w-[74vw] h-[80vh] lg:h-[90vh]">
-        {" "}
-        {/* Added position: "relative" */}
-        <h1>Map</h1>
-        {error && <p style={{ color: "orange" }}>{error}</p>}
-        <Suspense fallback={<p>Loading map...</p>}>
-          <ActualMap userPosition={position} />
-        </Suspense>
-      </div>
-    );
-  }
-
-  return <p>Unable to determine location.</p>;
+  return (
+    <div className="relative w-[90vw] md:w-[96vw] lg:w-[70vw] xl:w-[76vw] 2xl:w-[74vw] h-[80vh] lg:h-[90vh]">
+      <h1>Map</h1>
+      {error && <p style={{ color: "orange" }}>{error}</p>}
+      {stale && !error && (
+        <p style={{ color: "orange" }}>GPS signal lost — showing last known position.</p>
+      )}
+      <ActualMap userPosition={position} hasFix={hasFix} />
+      <CompassControl />
+    </div>
+  );
 }

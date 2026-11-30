@@ -32,7 +32,7 @@ export function numberFormat(
 ) {
   const userLocales = navigator.languages || [navigator.language];
   return new Intl.NumberFormat(userLocales, {
-    minimumFractionDigits: 1,
+    minimumFractionDigits: Math.min(1, maximumFractionDigits),
     maximumFractionDigits: maximumFractionDigits,
     style: "unit",
     unit: unit,

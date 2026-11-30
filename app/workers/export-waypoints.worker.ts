@@ -1,8 +1,6 @@
-import { getSavedWaypoints, waypointsToGeoJSON } from "../services/db";
+import { exportWaypoints } from "../services/db";
 
 self.onmessage = async () => {
-  const waypoints = await getSavedWaypoints();
-  const geoJson = waypointsToGeoJSON(waypoints);
-  const geoJsonString = JSON.stringify(geoJson, null, 2);
-  self.postMessage(geoJsonString);
+  // Includes photos as data URLs so the export is a complete backup.
+  self.postMessage(await exportWaypoints());
 };

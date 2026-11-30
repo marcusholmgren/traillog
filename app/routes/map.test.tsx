@@ -1,6 +1,6 @@
 import React from "react";
 import { render, screen, waitFor, act } from "@testing-library/react";
-import MapPage from "./map";
+import MapPage, { buildWaypointPopup } from "./map";
 import { MemoryRouter } from "react-router"; // Required for components using useSearchParams
 
 import { vi } from "vitest";
@@ -29,12 +29,15 @@ vi.mock("react-leaflet", () => ({
       ),
     }
   ),
-  useMap: () => ({}), // Mock useMap hook
+  Circle: () => <div data-testid="accuracy-circle"></div>,
+  useMap: () => ({ fitBounds: vi.fn() }), // Mock useMap hook
 }));
 
 // Mock db services
-vi.mock("../services/db", () => ({
+vi.mock("~/services/db", () => ({
   getSavedWaypoints: vi.fn().mockResolvedValue([]),
+  getRouteById: vi.fn().mockResolvedValue(undefined),
+  getWaypointImageBlob: vi.fn().mockResolvedValue(undefined),
   waypointsToGeoJSON: vi
     .fn()
     .mockReturnValue({ type: "FeatureCollection", features: [] }),
@@ -227,5 +230,79 @@ describe("MapPage", () => {
 
     unmount();
     expect(mockClearWatch).toHaveBeenCalledWith(watchId);
+  });
+});
+
+
+describe("MapPage GPS reliability", () => {
+  let success: (p: GeolocationPosition) => void;
+  let failure: (e: GeolocationPositionError) => void;
+  const original = navigator.geolocation;
+
+  beforeEach(() => {
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: {
+        watchPosition: (s: typeof success, f: typeof failure) => {
+          success = s;
+          failure = f;
+          return 1;
+        },
+        clearWatch: vi.fn(),
+      },
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(navigator, "geolocation", { configurable: true, value: original });
+  });
+
+  const position = (latitude: number, longitude: number) =>
+    ({ coords: { latitude, longitude, accuracy: 12 }, timestamp: Date.now() }) as unknown as GeolocationPosition;
+  const geoError = (code: number) =>
+    ({ code, message: "Timeout expired", PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 }) as GeolocationPositionError;
+
+  it("keeps the last fix on a GPS timeout instead of jumping to the fallback location", async () => {
+    render(
+      <MemoryRouter>
+        <MapPage />
+      </MemoryRouter>
+    );
+    act(() => success(position(61.5, 13.2)));
+    const marker = await screen.findByTestId("marker");
+    expect(marker).toHaveAttribute("data-latitude", "61.5");
+
+    act(() => failure(geoError(3)));
+    expect(screen.getByTestId("marker")).toHaveAttribute("data-latitude", "61.5");
+    expect(screen.getByText(/showing last known position/i)).toBeInTheDocument();
+
+    act(() => success(position(61.6, 13.2)));
+    expect(screen.queryByText(/showing last known position/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("buildWaypointPopup", () => {
+  it("renders names and notes as text, never as HTML", () => {
+    const el = buildWaypointPopup(
+      {
+        id: 3,
+        latitude: 1,
+        longitude: 2,
+        createdAt: 0,
+        name: '<img src=x onerror="alert(1)">',
+        notes: "<script>alert(2)</script>",
+      },
+      vi.fn()
+    );
+    expect(el.querySelector("img")).toBeNull();
+    expect(el.querySelector("script")).toBeNull();
+    expect(el.textContent).toContain('<img src=x onerror="alert(1)">');
+  });
+
+  it("navigates in-app when the edit link is clicked", () => {
+    const onEdit = vi.fn();
+    const el = buildWaypointPopup({ id: 9, latitude: 1, longitude: 2, createdAt: 0 }, onEdit);
+    el.querySelector("a")!.click();
+    expect(onEdit).toHaveBeenCalledWith(9);
   });
 });

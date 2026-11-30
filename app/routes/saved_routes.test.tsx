@@ -4,7 +4,7 @@ import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { MemoryRouter } from "react-router";
 import * as db from "~/services/db";
-import SavedRoutesPage, { clientAction, clientLoader } from "./saved_routes";
+import SavedRoutesPage, { clientAction, clientLoader, routePointCount } from "./saved_routes";
 
 // Mock dependencies
 vi.mock("~/services/db");
@@ -144,5 +144,29 @@ describe("SavedRoutesPage", () => {
       }
       expect(window.confirm).toHaveBeenCalled();
     });
+  });
+});
+describe("viewing routes on the map", () => {
+  const polygon: db.Route = {
+    id: 7,
+    name: "Lake loop",
+    geometry: { type: "Polygon", coordinates: [[[1, 1], [2, 1], [2, 2], [1, 1]]] },
+    createdAt: 0,
+  };
+
+  it("counts polygon vertices from the outer ring", () => {
+    expect(routePointCount(polygon)).toBe(4);
+  });
+
+  it("navigates by route id so polygons and long routes display correctly", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <SavedRoutesPage loaderData={{ routes: [polygon] }} actionData={undefined} params={{}} matches={[] as any} />
+      </MemoryRouter>
+    );
+    expect(screen.getByText(/Points: 4/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /view route lake loop on map/i }));
+    expect(mockNavigate).toHaveBeenCalledWith("/map?routeId=7");
   });
 });

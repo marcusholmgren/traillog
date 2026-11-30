@@ -3,8 +3,8 @@ import type { Route } from "./+types/saved_waypoints";
 import {
   type Waypoint,
   waypointsToGeoJSON,
-  getSavedWaypoints as dbGetSavedWaypoints,
   getSavedWaypoints,
+  getWaypointById,
   deleteWaypoint,
 } from "~/services/db";
 import { Button } from "~/components/button";
@@ -26,6 +26,31 @@ import {
 import { useSortedWaypoints } from "~/hooks/useSortedWaypoints";
 import { Switch } from "~/components/switch";
 import { Field, Label } from "~/components/fieldset";
+import { useWaypointImageUrl } from "~/hooks/useWaypointImageUrl";
+import { exportToGeoJSONFile } from "~/utils/download";
+
+/** Formats a distance given in kilometers: meters below 1 km, kilometers above. */
+export function formatDistanceKm(km: number): string {
+  return km < 1 ? numberFormat(Math.round(km * 1000), "meter", 0) : numberFormat(km, "kilometer", 2);
+}
+
+function WaypointThumbnail({ waypoint }: { waypoint: Waypoint }) {
+  const url = useWaypointImageUrl(waypoint.id, waypoint.hasImage);
+  if (url) {
+    return (
+      <img
+        src={url}
+        alt={waypoint.name || "Waypoint image"}
+        className="h-16 w-16 shrink-0 rounded-lg object-cover"
+      />
+    );
+  }
+  return (
+    <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-slate-200">
+      <MapPinIcon className="h-8 w-8 text-slate-500" />
+    </div>
+  );
+}
 
 export async function clientLoader({ params }: Route.ClientLoaderArgs) {
   try {
@@ -74,7 +99,8 @@ export default function SavedWaypoints({
     sortedWaypoints,
     toggleSorting,
     isSortingEnabled,
-    userLocation,
+    locationError,
+    isLocating,
   } = useSortedWaypoints(data.waypoints);
 
   const handleAddWaypoint = () => {
@@ -91,7 +117,9 @@ export default function SavedWaypoints({
 
     if (navigator.share) {
       try {
-        const geojsonData = waypointsToGeoJSON([waypoint]);
+        // Load the full record (with photo) only when sharing.
+        const full = (await getWaypointById(waypoint.id)) ?? waypoint;
+        const geojsonData = waypointsToGeoJSON([full]);
         const geojsonString = JSON.stringify(geojsonData);
         const fileName = `${waypoint.name || "waypoint"}.geojson`;
         const file = new File([geojsonString], fileName, {
@@ -117,44 +145,17 @@ export default function SavedWaypoints({
   };
 
   const handleExportToGeoJSON = async () => {
-    const worker = new Worker(new URL('../workers/export-waypoints.worker.ts', import.meta.url), { type: 'module' });
-
-    worker.onmessage = (event) => {
-      const jsonString = event.data;
-      const blob = new Blob([jsonString], { type: "application/json" });
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = "waypoints.geojson";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(href);
-      worker.terminate();
-    };
-
-    worker.onerror = (error) => {
+    try {
+      await exportToGeoJSONFile("waypoints");
+    } catch (error) {
       console.error("Error exporting to GeoJSON:", error);
       alert("Failed to export waypoints. See console for details.");
-      worker.terminate();
-    };
-
-    worker.postMessage("export");
+    }
   };
 
   const renderWaypointItem = (waypoint: Waypoint & { distance?: number }) => (
     <div className="flex items-start gap-4 p-4">
-      {waypoint.imageDataUrl ? (
-        <img
-          src={waypoint.imageDataUrl}
-          alt={waypoint.name || "Waypoint image"}
-          className="h-16 w-16 shrink-0 rounded-lg object-cover"
-        />
-      ) : (
-        <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-slate-200">
-          <MapPinIcon className="h-8 w-8 text-slate-500" />
-        </div>
-      )}
+      <WaypointThumbnail waypoint={waypoint} />
       <div className="flex-grow">
         <h2 className="font-bold text-green-700">
           {waypoint.name || "Unnamed Waypoint"}
@@ -170,7 +171,7 @@ export default function SavedWaypoints({
         )}
         {isSortingEnabled && waypoint.distance !== undefined && (
           <p className="text-sm text-slate-500">
-            Distance: {numberFormat(waypoint.distance)} km
+            Distance: {formatDistanceKm(waypoint.distance)}
           </p>
         )}
         <p className="text-xs text-slate-400 pt-1">
@@ -183,14 +184,21 @@ export default function SavedWaypoints({
             <PencilIcon className="h-5 w-5" />
           </Button>
         </NavLink>
-        <Form method="post">
-          <input
-            type="text"
-            name="waypoint_id"
-            value={waypoint.id}
-            hidden
-            readOnly
-          />
+        <Form
+          method="post"
+          onSubmit={(event) => {
+            if (
+              !confirm(
+                `Delete waypoint "${waypoint.name || "Unnamed"}"${
+                  waypoint.hasImage ? " and its photo" : ""
+                }? This cannot be undone.`
+              )
+            ) {
+              event.preventDefault();
+            }
+          }}
+        >
+          <input type="hidden" name="waypoint_id" value={waypoint.id} />
           <Button
             outline
             type="submit"
@@ -234,7 +242,7 @@ export default function SavedWaypoints({
   );
 
   const pageHeader = (
-    <div className="flex justify-end p-4">
+    <div className="flex flex-col items-end gap-1 p-4">
       <Field>
         <Label>Sort by distance</Label>
         <Switch
@@ -243,6 +251,8 @@ export default function SavedWaypoints({
           onChange={toggleSorting}
         />
       </Field>
+      {isLocating && <p className="text-sm text-slate-500">Getting your location…</p>}
+      {locationError && <p role="alert" className="text-sm text-red-700">{locationError}</p>}
     </div>
   );
 

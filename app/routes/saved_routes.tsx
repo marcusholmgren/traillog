@@ -24,6 +24,16 @@ import {
   type Route as dbRoute,
 } from "~/services/db";
 import type { Route } from "./+types/saved_routes";
+import { exportToGeoJSONFile } from "~/utils/download";
+
+/** Number of vertices in a route (outer ring for polygons). */
+export function routePointCount(route: dbRoute): number {
+  const geometry = route.geometry;
+  if (!geometry || !Array.isArray(geometry.coordinates)) return 0;
+  return geometry.type === "Polygon"
+    ? (geometry.coordinates[0]?.length ?? 0)
+    : geometry.coordinates.length;
+}
 
 export async function clientLoader({ params }: Route.ClientLoaderArgs) {
   const routes = await getSavedRoutes();
@@ -74,60 +84,24 @@ export default function SavedRoutesPage({
   };
 
   const handleViewRouteOnMap = (route: dbRoute) => {
-    try {
-      if (
-        !route.geometry ||
-        !route.geometry.coordinates ||
-        route.geometry.coordinates.length < 2
-      ) {
-        showAlert({
-          title: "Cannot View Route",
-          message:
-            "Route does not have enough coordinates to display on the map.",
-        });
-        return;
-      }
-      const coordinatesString = route.geometry.coordinates
-        .map((coordPair) => `${coordPair[0]},${coordPair[1]}`)
-        .join(";");
-      navigate(
-        `/map?waypoints=${coordinatesString}&routeName=${encodeURIComponent(
-          route.name,
-        )}`,
-      );
-    } catch (e) {
-      console.error("Failed to prepare route for viewing on map", e);
+    if (routePointCount(route) < 2) {
       showAlert({
-        title: "Error",
-        message: "Could not prepare route for map viewing. Please try again.",
+        title: "Cannot View Route",
+        message: "Route does not have enough coordinates to display on the map.",
       });
+      return;
     }
+    // The map loads the geometry from IndexedDB, so long routes and polygons work.
+    navigate(`/map?routeId=${route.id}`);
   };
 
   const handleExportRoutesToGeoJSON = async () => {
-    const worker = new Worker(new URL('../workers/export-routes.worker.ts', import.meta.url), { type: 'module' });
-
-    worker.onmessage = (event) => {
-      const jsonString = event.data;
-      const blob = new Blob([jsonString], { type: "application/json" });
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = "routes.geojson";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(href);
-      worker.terminate();
-    };
-
-    worker.onerror = (error) => {
+    try {
+      await exportToGeoJSONFile("routes");
+    } catch (error) {
       console.error("Error exporting to GeoJSON:", error);
       showAlert({ title: "Error", message: "Failed to export routes. See console for details." });
-      worker.terminate();
-    };
-
-    worker.postMessage("export");
+    }
   };
 
   const renderRouteItem = (route: dbRoute) => (
@@ -135,7 +109,7 @@ export default function SavedRoutesPage({
       <div className="flex-grow">
         <h2 className="font-bold text-blue-700">{route.name}</h2>
         <p className="text-sm text-slate-500">
-          Points: {route.geometry?.coordinates?.length ?? 0} | Created:{" "}
+          Points: {routePointCount(route)} | Created:{" "}
           {new Date(route.createdAt).toLocaleDateString()}
         </p>
       </div>

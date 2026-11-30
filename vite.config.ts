@@ -13,11 +13,36 @@ export default defineConfig(({ mode }) => {
       reactRouter(),
       VitePWA({
         outDir: "build/client",
-        registerType: "autoUpdate",
+        // Updates are applied only when the user accepts them (see app/components/pwa-status.tsx),
+        // so a running offline session never has its lazily-loaded chunks deleted underneath it.
+        registerType: "prompt",
+        injectRegister: false,
         workbox: {
           globDirectory: "build/client",
           globPatterns: ["**/*.{js,css,html,ico,png,svg,jpg,jpeg,woff,woff2}"],
           navigateFallback: "index.html",
+          cleanupOutdatedCaches: true,
+          runtimeCaching: [
+            {
+              // Map tiles viewed while online stay available offline. Tiles are requested
+              // with crossOrigin="anonymous" so responses are non-opaque (opaque responses
+              // are padded to ~7 MB each against the storage quota in Chromium).
+              urlPattern: ({ url }) =>
+                /(^|\.)tile\.openstreetmap\.org$/.test(url.hostname) ||
+                /(^|\.)tile\.opentopomap\.org$/.test(url.hostname) ||
+                (url.hostname === "server.arcgisonline.com" && url.pathname.includes("/tile/")),
+              handler: "CacheFirst",
+              options: {
+                cacheName: "map-tiles",
+                expiration: {
+                  maxEntries: 5000,
+                  maxAgeSeconds: 60 * 60 * 24 * 60,
+                  purgeOnQuotaError: true,
+                },
+                cacheableResponse: { statuses: [200] },
+              },
+            },
+          ],
           // Add index.html to precaching manually because React Router v7 generates it post-build in SPA mode
           additionalManifestEntries: [
             { url: "index.html", revision: Date.now().toString() }

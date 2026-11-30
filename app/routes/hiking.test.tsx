@@ -64,7 +64,7 @@ describe("HikingPage", () => {
   test("starts hike and persists initial waypoint to localStorage", async () => {
     const mockPosition = createMockPosition(37.7749, -122.4194, 50, 10, 1600000000000);
 
-    vi.spyOn(geolocation, "getCurrentPosition").mockResolvedValue(mockPosition);
+    vi.spyOn(geolocation, "acquirePosition").mockResolvedValue(mockPosition);
 
     render(
       <MemoryRouter>
@@ -151,7 +151,7 @@ describe("HikingPage", () => {
 
     const secondPosition = createMockPosition(37.7760, -122.4200, 60, 5);
 
-    vi.spyOn(geolocation, "getCurrentPosition").mockResolvedValue(secondPosition);
+    vi.spyOn(geolocation, "acquirePosition").mockResolvedValue(secondPosition);
 
     render(
       <MemoryRouter>

@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
-import SavedWaypoints, { clientLoader, clientAction } from "./saved_waypoints";
+import SavedWaypoints, { clientLoader, clientAction, formatDistanceKm } from "./saved_waypoints";
 import * as db from "~/services/db";
 
 const mockPostMessage = vi.fn();
@@ -45,6 +45,7 @@ vi.mock("~/services/db", async () => {
       ...actual,
       getSavedWaypoints: vi.fn(),
       deleteWaypoint: vi.fn(),
+      getWaypointImageBlob: vi.fn(),
     };
   });
 
@@ -68,7 +69,7 @@ const mockDb = db as unknown as {
 };
 
 const mockWaypoints: db.Waypoint[] = [
-  { id: 1, latitude: 10, longitude: 20, name: "Point Alpha", imageDataUrl: "image1.png", createdAt: Date.now() },
+  { id: 1, latitude: 10, longitude: 20, name: "Point Alpha", hasImage: true, createdAt: Date.now() },
   { id: 2, latitude: 30, longitude: 40, name: "Point Beta", createdAt: Date.now() },
 ];
 
@@ -80,6 +81,7 @@ describe("SavedWaypoints Component", () => {
     window.confirm = vi.fn(() => true);
     URL.createObjectURL = vi.fn(() => "blob:http://localhost/mock-url");
     URL.revokeObjectURL = vi.fn();
+    (db.getWaypointImageBlob as unknown as Mock).mockResolvedValue(undefined);
   });
 
   describe("clientLoader", () => {
@@ -145,11 +147,25 @@ describe("SavedWaypoints Component", () => {
   });
 
   describe("Component UI", () => {
-    it("displays waypoints from loaderData", () => {
+    it("displays waypoints from loaderData and lazily loads photos", async () => {
+      (db.getWaypointImageBlob as unknown as Mock).mockResolvedValue(new Blob(["x"], { type: "image/png" }));
+      URL.createObjectURL = vi.fn(() => "blob:thumb");
+      URL.revokeObjectURL = vi.fn();
       render(<SavedWaypoints loaderData={{ waypoints: mockWaypoints, error: null }} actionData={undefined} params={{}} matches={[] as any} />);
       expect(screen.getByText("Point Alpha")).toBeInTheDocument();
       expect(screen.getByText("Point Beta")).toBeInTheDocument();
-      expect(screen.getByAltText("Point Alpha")).toBeInTheDocument();
+      expect(await screen.findByAltText("Point Alpha")).toHaveAttribute("src", "blob:thumb");
+      expect(db.getWaypointImageBlob).toHaveBeenCalledWith(1);
+      expect(db.getWaypointImageBlob).not.toHaveBeenCalledWith(2);
+    });
+
+    it("asks for confirmation before deleting a waypoint", async () => {
+      const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const user = userEvent.setup();
+      render(<SavedWaypoints loaderData={{ waypoints: mockWaypoints, error: null }} actionData={undefined} params={{}} matches={[] as any} />);
+      await user.click(screen.getAllByRole("button", { name: /delete waypoint/i })[0]);
+      expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("Point Alpha"));
+      confirmSpy.mockRestore();
     });
 
     it("displays empty message when there are no waypoints", () => {
@@ -160,7 +176,8 @@ describe("SavedWaypoints Component", () => {
     it("handles GeoJSON export", async () => {
         const user = userEvent.setup();
 
-        render(<SavedWaypoints loaderData={{ waypoints: mockWaypoints, error: null }} actionData={undefined} params={{}} matches={[] as any} />);
+        // Waypoints without photos, so no thumbnail <img> is created while createElement is mocked.
+        render(<SavedWaypoints loaderData={{ waypoints: [mockWaypoints[1]], error: null }} actionData={undefined} params={{}} matches={[] as any} />);
 
         const mockLink = { href: "", download: "", click: vi.fn() };
         const spy = vi.spyOn(document, "createElement").mockReturnValue(mockLink as any);
@@ -179,5 +196,12 @@ describe("SavedWaypoints Component", () => {
         appendSpy.mockRestore();
         removeSpy.mockRestore();
     });
+  });
+});
+describe("formatDistanceKm", () => {
+  it("uses meters below 1 km and kilometers above (never 'm km')", () => {
+    expect(formatDistanceKm(0.4)).toMatch(/^400\s?m$/);
+    expect(formatDistanceKm(2.345)).toMatch(/^2[.,]35\s?km$/);
+    expect(formatDistanceKm(2.345)).not.toMatch(/m km/);
   });
 });
