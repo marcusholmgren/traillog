@@ -5,73 +5,17 @@ import {
   Outlet,
   Scripts,
   ScrollRestoration,
-  useLocation,
-  useNavigate,
 } from "react-router";
-import { useEffect } from "react";
 
 import type { Route } from "./+types/root";
+// Self-hosted font: precached by the service worker, never blocks rendering offline.
+import "@fontsource-variable/inter";
 import "./app.css";
 import "./leaflet-styles.css";
 import {ApplicationLayout} from "~/application-layout";
-
-export const links: Route.LinksFunction = () => [
-  { rel: "preconnect", href: "https://fonts.googleapis.com" },
-  {
-    rel: "preconnect",
-    href: "https://fonts.gstatic.com",
-    crossOrigin: "anonymous",
-  },
-  {
-    rel: "stylesheet",
-    href: "https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap",
-  },
-  {
-    rel: "preconnect",
-    href: "https://rsms.me/",
-  },
-  {
-    rel: "stylesheet",
-    href: "https://rsms.me/inter/inter.css",
-  },
-  // { rel: "stylesheet", href: "/leaflet/leaflet.css" },
-  // { rel: "stylesheet", href: "/leaflet/leaflet.markercluster.css" },
-  // { rel: "stylesheet", href: "/leaflet/leaflet.markercluster.default.css" },
-  // { rel: "stylesheet", href: "/leaflet/leaflet.awesome-markers.css" },
-  // { rel: "stylesheet", href: "/leaflet/leaflet.fullscreen.css" },
-];
-
-// Component to handle path redirection from 404.html for SPA routing on GitHub Pages
-function PathRedirectHandler() {
-  const navigate = useNavigate();
-  const location = useLocation();
-
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const redirectedPath = params.get('p');
-
-    if (redirectedPath) {
-      // The 'redirectedPath' will be like '/waypoints'
-      // Navigate to this path, replacing the current history entry (the one with ?p=...)
-      // React Router will handle the basename automatically.
-      navigate(redirectedPath, { replace: true });
-    }
-  }, [location.search, navigate]); // Re-run if location.search or navigate changes
-
-  return null; // This component does not render anything
-}
+import { PwaStatus } from "~/components/pwa-status";
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  useEffect(() => {
-    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      const swUrl = `${import.meta.env.BASE_URL || "/"}sw.js`;
-      navigator.serviceWorker
-        .register(swUrl)
-        .then((reg) => console.log("Service Worker registered successfully:", reg))
-        .catch((err) => console.error("Service Worker registration failed:", err));
-    }
-  }, []);
-
   return (
     <html
         lang="en"
@@ -87,10 +31,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Links />
       </head>
       <body>
-        <PathRedirectHandler />
         <ApplicationLayout>
           {children}
         </ApplicationLayout>
+        <PwaStatus />
         <ScrollRestoration />
         <Scripts />
       </body>

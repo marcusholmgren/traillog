@@ -18,6 +18,10 @@ vi.mock("~/services/db", async () => {
 });
 vi.mock("~/services/geolocation");
 vi.mock("~/hooks/useImageCapture");
+vi.mock("~/hooks/useGeolocationFix", () => ({
+  useGeolocationFix: vi.fn(() => ({ status: "idle", position: null, error: null, start: vi.fn(), cancel: vi.fn() })),
+}));
+import * as fixHook from "~/hooks/useGeolocationFix";
 
 const mockNavigate = vi.fn();
 vi.mock("react-router", async () => {
@@ -79,8 +83,8 @@ describe("EditWaypoint", () => {
       const response = await clientLoader({ params: { wpId: "1" } } as any);
       expect(response.waypoint).toEqual(mockWaypoint);
       expect(response.error).toBeNull();
-      expect(response.bearing).toBe(123.45);
-      expect(response.direction).toBe("SE");
+      // The loader must not wait on GPS.
+      expect(mockGeolocation.getCurrentPosition).not.toHaveBeenCalled();
     });
 
     it("should return an error if waypoint not found", async () => {
@@ -162,16 +166,27 @@ describe("EditWaypoint", () => {
     });
 
     it("initializes image capture with image from loaderData", () => {
-        const setCapturedImage = vi.fn();
         mockUseImageCapture.useImageCapture.mockReturnValueOnce({
           capturedImage: mockWaypoint.imageDataUrl,
-          setCapturedImage,
           handleCancelCamera: vi.fn(),
         } as any);
         render(<EditWaypoint loaderData={mockLoaderData as any} actionData={undefined} params={{wpId: "1"}} matches={[] as any} />);
         expect(mockUseImageCapture.useImageCapture).toHaveBeenCalledWith(mockWaypoint.imageDataUrl);
-        expect(setCapturedImage).toHaveBeenCalledWith(mockWaypoint.imageDataUrl);
         expect(screen.getByAltText("Waypoint")).toHaveAttribute("src", mockWaypoint.imageDataUrl);
+    });
+
+    it("shows the bearing once a background GPS fix arrives", () => {
+        (fixHook.useGeolocationFix as Mock).mockReturnValue({
+          status: "ready",
+          position: { coords: { latitude: 34, longitude: -118, accuracy: 10 } },
+          error: null,
+          start: vi.fn(),
+          cancel: vi.fn(),
+        });
+        mockGeolocation.calculateCompassDirection.mockReturnValue(123.45);
+        mockGeolocation.translateToShorthand.mockReturnValue("S-E");
+        render(<EditWaypoint loaderData={mockLoaderData as any} actionData={undefined} params={{wpId: "1"}} matches={[] as any} />);
+        expect(screen.getByText("S-E (123°)")).toBeInTheDocument();
     });
   });
 });

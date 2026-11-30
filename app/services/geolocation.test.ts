@@ -1,10 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   calculateDistance,
   calculateTotalRouteDistance,
   calculateCompassDirection,
   translateToShorthand,
   ShorthandDirection,
+  acquirePosition,
 } from "./geolocation";
 
 describe("calculateDistance", () => {
@@ -144,5 +145,82 @@ describe("translateToShorthand", () => {
     expect(() => translateToShorthand(360.1)).toThrow(
       "Bearing must be between 0 and 360 degrees."
     );
+  });
+});
+
+describe("acquirePosition", () => {
+  type Success = (p: GeolocationPosition) => void;
+  type Failure = (e: GeolocationPositionError) => void;
+  let success: Success;
+  let failure: Failure;
+  const clearWatch = vi.fn();
+  const original = navigator.geolocation;
+
+  const fix = (accuracy: number, latitude = 59): GeolocationPosition =>
+    ({ coords: { latitude, longitude: 18, accuracy }, timestamp: Date.now() }) as unknown as GeolocationPosition;
+  const geoError = (code: number): GeolocationPositionError =>
+    ({ code, message: "x", PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 }) as GeolocationPositionError;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clearWatch.mockReset();
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: {
+        watchPosition: (s: Success, f: Failure) => {
+          success = s;
+          failure = f;
+          return 7;
+        },
+        clearWatch,
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    Object.defineProperty(navigator, "geolocation", { configurable: true, value: original });
+  });
+
+  it("resolves with the first fix that meets the desired accuracy and stops watching", async () => {
+    const promise = acquirePosition({ desiredAccuracy: 20 });
+    success(fix(120));
+    success(fix(15, 60));
+    await expect(promise).resolves.toMatchObject({ coords: { accuracy: 15, latitude: 60 } });
+    expect(clearWatch).toHaveBeenCalledWith(7);
+  });
+
+  it("ignores transient timeouts (cold GPS start) and resolves with the best fix at maxWait", async () => {
+    const progress = vi.fn();
+    const promise = acquirePosition({ desiredAccuracy: 10, maxWait: 60_000, onProgress: progress });
+    failure(geoError(3)); // TIMEOUT
+    failure(geoError(2)); // POSITION_UNAVAILABLE
+    success(fix(80));
+    success(fix(40));
+    success(fix(90));
+    vi.advanceTimersByTime(60_000);
+    await expect(promise).resolves.toMatchObject({ coords: { accuracy: 40 } });
+    expect(progress).toHaveBeenCalledTimes(3);
+  });
+
+  it("rejects immediately on permission denied", async () => {
+    const promise = acquirePosition();
+    failure(geoError(1));
+    await expect(promise).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  });
+
+  it("rejects with TIMEOUT when no fix arrives in time", async () => {
+    const promise = acquirePosition({ maxWait: 1000 });
+    vi.advanceTimersByTime(1000);
+    await expect(promise).rejects.toMatchObject({ code: "TIMEOUT" });
+    expect(clearWatch).toHaveBeenCalled();
+  });
+
+  it("can be aborted", async () => {
+    const controller = new AbortController();
+    const promise = acquirePosition({ signal: controller.signal });
+    controller.abort();
+    await expect(promise).rejects.toMatchObject({ code: "ABORTED" });
+    expect(clearWatch).toHaveBeenCalled();
   });
 });

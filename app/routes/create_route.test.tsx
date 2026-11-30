@@ -272,7 +272,7 @@ describe("CreateRoute", () => {
     const expectedLineString: GeoJSON.LineString = {
       type: "LineString",
       coordinates: [
-        [mockWaypoints[2].longitude, mockWaypoints[2].latitude],
+        [mockWaypoints[0].longitude, mockWaypoints[0].latitude],
         [mockWaypoints[1].longitude, mockWaypoints[1].latitude],
       ],
     };

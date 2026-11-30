@@ -47,6 +47,9 @@ jobs:
           npm run build
           cp build/client/index.html build/client/404.html
 
+      - name: Verify offline build
+        run: npm run verify:build
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:

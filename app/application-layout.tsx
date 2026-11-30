@@ -18,7 +18,7 @@ import {
   SidebarBody,
   SidebarFooter,
   SidebarHeader,
-  SidebarHeading,
+
   SidebarItem,
   SidebarLabel,
   SidebarSection,
@@ -81,11 +81,6 @@ export function ApplicationLayout({ children }: { children: React.ReactNode }) {
   let location = useLocation();
   let pathname = location.pathname || "/";
   const baseUrl = import.meta.env.BASE_URL || "/";
-  const events = [
-    { id: "1", name: "Easy walk", url: `${baseUrl}routes/easy` },
-    { id: "2", name: "Up and down", url: `${baseUrl}routes/updown` },
-    { id: "3", name: "Scenic route", url: `${baseUrl}routes/scenic` },
-  ];
 
   return (
     <SidebarLayout
@@ -188,16 +183,7 @@ export function ApplicationLayout({ children }: { children: React.ReactNode }) {
               </SidebarItem>
             </SidebarSection>
 
-            <SidebarSection className="max-lg:hidden">
-              <SidebarHeading>Trails</SidebarHeading>
-              {events.map((event) => (
-                <SidebarItem key={event.id} href={event.url}>
-                  {event.name}
-                </SidebarItem>
-              ))}
-            </SidebarSection>
-
-            <SidebarSpacer />
+<SidebarSpacer />
 
             <SidebarSection>
               <SidebarItem href="#">

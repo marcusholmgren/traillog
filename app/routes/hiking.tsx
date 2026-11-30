@@ -12,7 +12,7 @@ import {
 } from "~/components/dialog";
 import { Input } from "~/components/input";
 import {
-  getCurrentPosition,
+  acquirePosition,
   calculateTotalRouteDistance,
   type Coordinates,
 } from "~/services/geolocation";
@@ -115,6 +115,7 @@ function HikingPage() {
   const [isPromptingName, setIsPromptingName] = useState(false);
   const [isPromptingDiscard, setIsPromptingDiscard] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
+  const [locatingAccuracy, setLocatingAccuracy] = useState<number | null>(null);
   const [elapsedTime, setElapsedTime] = useState<string>("00:00:00");
   const { alert, showAlert } = useAlert();
   const navigate = useNavigate();
@@ -163,12 +164,24 @@ function HikingPage() {
     return () => clearInterval(interval);
   }, [isHiking, startTime]);
 
-  const getMyPosition = (): Promise<GeolocationPosition> =>
-    getCurrentPosition({
-      enableHighAccuracy: true,
-      timeout: 5000,
-      maximumAge: 0,
+  // Off-grid there is no assisted GPS, so allow up to a minute for a good fix
+  // and show live accuracy while waiting.
+  const getMyPosition = (): Promise<GeolocationPosition> => {
+    setLocatingAccuracy(null);
+    return acquirePosition({
+      desiredAccuracy: 25,
+      maxWait: 60_000,
+      onProgress: (p) => setLocatingAccuracy(Math.round(p.coords.accuracy)),
     });
+  };
+
+  const locatingLabel =
+    locatingAccuracy !== null ? `Locating… ±${locatingAccuracy} m` : "Locating...";
+
+  const positionErrorMessage = (error: unknown) =>
+    error instanceof Error && error.message
+      ? error.message
+      : "Please make sure you have enabled location services.";
 
   const handleStartHike = async () => {
     setIsLocating(true);
@@ -190,7 +203,7 @@ function HikingPage() {
       console.error("Error getting current position:", error);
       showAlert({
         title: "Error Getting Current Position",
-        message: "Please make sure you have enabled location services.",
+        message: positionErrorMessage(error),
       });
     } finally {
       setIsLocating(false);
@@ -215,7 +228,7 @@ function HikingPage() {
       console.error("Error getting current position:", error);
       showAlert({
         title: "Error Getting Current Position",
-        message: "Please make sure you have enabled location services.",
+        message: positionErrorMessage(error),
       });
     } finally {
       setIsLocating(false);
@@ -302,7 +315,7 @@ function HikingPage() {
               className="flex items-center justify-center gap-2"
             >
               <PlusIcon className="h-5 w-5" />
-              {isLocating ? "Locating..." : "Add Waypoint"}
+              {isLocating ? locatingLabel : "Add Waypoint"}
             </Button>
             <Button
               color="red"
@@ -322,7 +335,7 @@ function HikingPage() {
             className="w-full flex items-center justify-center gap-2 py-3 text-base"
           >
             <PlayIcon className="h-6 w-6" />
-            {isLocating ? "Acquiring Position..." : "Start Hike"}
+            {isLocating ? (locatingAccuracy !== null ? locatingLabel : "Acquiring Position...") : "Start Hike"}
           </Button>
         )
       }

@@ -11,6 +11,12 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
+// Small but valid base64 image payloads (photos are now stored as binary).
+const PNG_A = "data:image/png;base64,iVBORw0KGgo=";
+const JPEG_OLD = "data:image/jpeg;base64,/9j/4AAQ";
+const JPEG_NEW = "data:image/jpeg;base64,/9j/4BBQ";
+const GIF_A = "data:image/gif;base64,R0lGODlh";
+
 // This constant is based on the implementation detail in db.ts
 const TEST_DB_INTERNAL_NAME = "traillog-db";
 
@@ -45,22 +51,22 @@ describe("Waypoint Database Operations (db.ts)", () => {
     it("should add a waypoint with an imageDataUrl", async () => {
       const waypointWithImage = {
         ...sampleWaypoint,
-        imageDataUrl: "data:image/png;base64,...",
+        imageDataUrl: PNG_A,
       };
       const id = await db.addWaypoint(waypointWithImage);
       const savedWaypoint = await db.getWaypointById(id);
-      expect(savedWaypoint?.imageDataUrl).toBe("data:image/png;base64,...");
+      expect(savedWaypoint?.imageDataUrl).toBe(PNG_A);
     });
 
     it("should repair base64 spaces and missing MIME types in imageDataUrl when adding or reading waypoints", async () => {
-      const corruptedImage = "data:image/jpeg;base64,/9j/4AAQ SkZJRg ABAQ==";
+      const corruptedImage = "data:image/jpeg;base64,/9j/4AA SkZJRgAB";
       const id = await db.addWaypoint({
         ...sampleWaypoint,
         imageDataUrl: corruptedImage,
       });
       const savedWaypoint = await db.getWaypointById(id);
       expect(savedWaypoint?.imageDataUrl).toBe(
-        "data:image/jpeg;base64,/9j/4AAQ+SkZJRg+ABAQ=="
+        "data:image/jpeg;base64,/9j/4AA+SkZJRgAB"
       );
 
       const genericMimeId = await db.addWaypoint({
@@ -104,15 +110,19 @@ describe("Waypoint Database Operations (db.ts)", () => {
       await db.addWaypoint({
         ...sampleWaypoint,
         name: "W1",
-        imageDataUrl: "data:image/png;base64,...",
+        imageDataUrl: PNG_A,
       });
       await db.addWaypoint({ ...sampleWaypoint, name: "W2" });
       const waypoints = await db.getSavedWaypoints();
       // Note: getSavedWaypoints sorts by date, so we check properties, not order
       const w1 = waypoints.find((w) => w.name === "W1");
       const w2 = waypoints.find((w) => w.name === "W2");
-      expect(w1?.imageDataUrl).toBe("data:image/png;base64,...");
-      expect(w2?.imageDataUrl).toBeUndefined();
+      // List queries do not load photo data; they flag it instead.
+      expect(w1?.imageDataUrl).toBeUndefined();
+      expect(w1?.hasImage).toBe(true);
+      expect(w2?.hasImage).toBeUndefined();
+      expect(await db.getWaypointImageBlob(w1!.id)).toBeInstanceOf(Blob);
+      expect((await db.getWaypointById(w1!.id))?.imageDataUrl).toBe(PNG_A);
     });
 
     it("should return waypoints ordered by createdAt (descending)", async () => {
@@ -161,25 +171,25 @@ describe("Waypoint Database Operations (db.ts)", () => {
     });
 
     it("should update a waypoint to add an imageDataUrl", async () => {
-      await db.updateWaypoint(waypointId, { imageDataUrl: "data:..." });
+      await db.updateWaypoint(waypointId, { imageDataUrl: PNG_A });
       const updatedWaypoint = await db.getWaypointById(waypointId);
-      expect(updatedWaypoint?.imageDataUrl).toBe("data:...");
+      expect(updatedWaypoint?.imageDataUrl).toBe(PNG_A);
     });
 
     it("should update an existing imageDataUrl to a new one", async () => {
       const idWithImage = await db.addWaypoint({
         ...sampleWaypoint,
-        imageDataUrl: "data:old",
+        imageDataUrl: JPEG_OLD,
       });
-      await db.updateWaypoint(idWithImage, { imageDataUrl: "data:new" });
+      await db.updateWaypoint(idWithImage, { imageDataUrl: JPEG_NEW });
       const updatedWaypoint = await db.getWaypointById(idWithImage);
-      expect(updatedWaypoint?.imageDataUrl).toBe("data:new");
+      expect(updatedWaypoint?.imageDataUrl).toBe(JPEG_NEW);
     });
 
     it("should remove an imageDataUrl from a waypoint (set to null)", async () => {
       const idWithImage = await db.addWaypoint({
         ...sampleWaypoint,
-        imageDataUrl: "data:image",
+        imageDataUrl: GIF_A,
       });
       await db.updateWaypoint(idWithImage, { imageDataUrl: null });
       const updatedWaypoint = await db.getWaypointById(idWithImage);
@@ -189,7 +199,7 @@ describe("Waypoint Database Operations (db.ts)", () => {
     it("should not change an existing imageDataUrl when update value is undefined", async () => {
       const idWithImage = await db.addWaypoint({
         ...sampleWaypoint,
-        imageDataUrl: "data:image",
+        imageDataUrl: GIF_A,
       });
       // An undefined value in the update payload should not change the existing value
       await db.updateWaypoint(idWithImage, {
@@ -197,17 +207,17 @@ describe("Waypoint Database Operations (db.ts)", () => {
         imageDataUrl: undefined,
       });
       const updatedWaypoint = await db.getWaypointById(idWithImage);
-      expect(updatedWaypoint?.imageDataUrl).toBe("data:image");
+      expect(updatedWaypoint?.imageDataUrl).toBe(GIF_A);
     });
 
     it("should preserve imageDataUrl when updating other fields like name", async () => {
       const idWithImage = await db.addWaypoint({
         ...sampleWaypoint,
-        imageDataUrl: "data:image",
+        imageDataUrl: GIF_A,
       });
       await db.updateWaypoint(idWithImage, { name: "New Name" });
       const updatedWaypoint = await db.getWaypointById(idWithImage);
-      expect(updatedWaypoint?.imageDataUrl).toBe("data:image");
+      expect(updatedWaypoint?.imageDataUrl).toBe(GIF_A);
     });
 
     it("should leave notes and imageDataUrl as undefined if initially undefined and not updated", async () => {
@@ -225,11 +235,11 @@ describe("Waypoint Database Operations (db.ts)", () => {
       const id = await db.addWaypoint(bareWaypoint);
       await db.updateWaypoint(id, {
         notes: "new notes",
-        imageDataUrl: "data:...",
+        imageDataUrl: PNG_A,
       });
       const updatedWaypoint = await db.getWaypointById(id);
       expect(updatedWaypoint?.notes).toBe("new notes");
-      expect(updatedWaypoint?.imageDataUrl).toBe("data:...");
+      expect(updatedWaypoint?.imageDataUrl).toBe(PNG_A);
     });
 
     it("should throw an error if trying to update a non-existent waypoint", async () => {
@@ -371,7 +381,7 @@ describe("Waypoint Database Operations (db.ts)", () => {
           createdAt: Date.now(),
           latitude: 11,
           longitude: 21,
-          imageDataUrl: "data:...",
+          imageDataUrl: PNG_A,
           name: "W2",
         },
       ];
@@ -380,7 +390,7 @@ describe("Waypoint Database Operations (db.ts)", () => {
       expect(geojson.features[0].geometry.coordinates).toEqual([20, 10, 100]);
       expect(geojson.features[0].properties?.name).toBe("W1");
       expect(geojson.features[1].geometry.coordinates).toEqual([21, 11]);
-      expect(geojson.features[1].properties?.imageDataUrl).toBe("data:...");
+      expect(geojson.features[1].properties?.imageDataUrl).toBe(PNG_A);
     });
 
     it("should handle waypoint with notes and imageDataUrl properties explicitly set to undefined", () => {
@@ -531,7 +541,7 @@ describe("Waypoint Database Operations (db.ts)", () => {
       expect(route?.geometry.coordinates).toEqual([]);
     });
 
-    it("should correctly upgrade the DB schema to include routes store (v2 check)", async () => {
+    it("should correctly upgrade the DB schema to include routes and images stores", async () => {
       // This test needs its own fresh indexedDB instance to test the upgrade path.
       indexedDB = new IDBFactory();
 
@@ -551,9 +561,10 @@ describe("Waypoint Database Operations (db.ts)", () => {
       expect(dbV1.objectStoreNames.contains("routes")).toBe(false);
       dbV1.close();
 
-      // 2. Now, let our main openWaypointsDB function (which targets v2) handle the upgrade.
+      // 2. Now, let our main openWaypointsDB function handle the upgrade.
       const dbV2 = await db.openWaypointsDB();
-      expect(dbV2.version).toBe(2);
+      expect(dbV2.version).toBe(db.DB_VERSION);
+      expect(dbV2.objectStoreNames.contains("images")).toBe(true);
       expect(dbV2.objectStoreNames.contains("waypoints")).toBe(true);
       expect(dbV2.objectStoreNames.contains("routes")).toBe(true);
 
@@ -710,5 +721,136 @@ describe("Waypoint Database Operations (db.ts)", () => {
         expect(importedR1?.geometry.coordinates).toEqual([[1,1]]);
       });
     });
+  });
+});
+
+describe("v2 -> v3 migration", () => {
+  it("moves inline image data URLs into the images store and repairs them", async () => {
+    indexedDB = new IDBFactory();
+    const v2 = await openDB(TEST_DB_INTERNAL_NAME, 2, {
+      upgrade(database) {
+        database.createObjectStore("waypoints", { keyPath: "id", autoIncrement: true }).createIndex("createdAt", "createdAt");
+        database.createObjectStore("routes", { keyPath: "id", autoIncrement: true }).createIndex("createdAt", "createdAt");
+      },
+    });
+    await v2.add("waypoints", { latitude: 1, longitude: 2, name: "with", createdAt: 1, imageDataUrl: "data:image/jpeg;base64,/9j/4AA SkZJRgAB" });
+    await v2.add("waypoints", { latitude: 3, longitude: 4, name: "without", createdAt: 2 });
+    await v2.add("waypoints", { latitude: 5, longitude: 6, name: "broken", createdAt: 3, imageDataUrl: "not-an-image" });
+    v2.close();
+
+    const list = await db.getSavedWaypoints();
+    const byName = Object.fromEntries(list.map((w) => [w.name, w]));
+    expect(list.every((w) => w.imageDataUrl === undefined)).toBe(true);
+    expect(byName.with.hasImage).toBe(true);
+    expect(byName.without.hasImage).toBeUndefined();
+    expect(byName.broken.hasImage).toBeUndefined();
+    expect((await db.getWaypointById(byName.with.id))?.imageDataUrl).toBe(
+      "data:image/jpeg;base64,/9j/4AA+SkZJRgAB"
+    );
+  });
+});
+
+describe("connection lifecycle", () => {
+  beforeEach(() => {
+    indexedDB = new IDBFactory();
+  });
+
+  it("reuses a single connection", async () => {
+    expect(await db.openWaypointsDB()).toBe(await db.openWaypointsDB());
+  });
+
+  it("deleteDatabase completes and the database is usable afterwards", async () => {
+    await db.addWaypoint({ latitude: 1, longitude: 2, name: "a" });
+    await db.getSavedWaypoints();
+    await db.deleteDatabase();
+    const result = await Promise.race([
+      db.getSavedWaypoints().then((w) => w.length),
+      new Promise((resolve) => setTimeout(() => resolve("HUNG"), 1500)),
+    ]);
+    expect(result).toBe(0);
+  });
+
+  it("deleteDatabase rejects instead of hanging when another connection blocks it", async () => {
+    const other = await openDB(TEST_DB_INTERNAL_NAME, db.DB_VERSION); // e.g. another tab without a blocking handler
+    await expect(db.deleteDatabase({ blockedTimeoutMs: 50 })).rejects.toThrow(/another tab/);
+    other.close();
+  });
+
+  it("closes the shared connection when another context needs to upgrade", async () => {
+    await db.openWaypointsDB();
+    const upgraded = await Promise.race([
+      openDB(TEST_DB_INTERNAL_NAME, db.DB_VERSION + 1).then((d) => {
+        d.close();
+        return "upgraded";
+      }),
+      new Promise((resolve) => setTimeout(() => resolve("BLOCKED"), 1500)),
+    ]);
+    expect(upgraded).toBe("upgraded");
+  });
+});
+
+describe("waypoint import robustness", () => {
+  beforeEach(() => {
+    indexedDB = new IDBFactory();
+  });
+
+  const fc = (features: unknown[]) => JSON.stringify({ type: "FeatureCollection", features });
+  const point = (lon: unknown, lat: unknown, properties: Record<string, unknown> = {}) => ({
+    type: "Feature",
+    geometry: { type: "Point", coordinates: [lon, lat] },
+    properties,
+  });
+
+  it("round-trips export -> import preserving createdAt, accuracy and photo", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(12345);
+    await db.addWaypoint({ latitude: 59.3, longitude: 18.1, name: "A", accuracy: 8, imageDataUrl: PNG_A });
+    vi.restoreAllMocks();
+    const exported = await db.exportWaypoints();
+    await db.clearAllWaypoints();
+
+    const result = await db.importWaypoints(exported);
+    expect(result).toEqual({ imported: 1, skipped: 0, duplicates: 0 });
+    const [w] = await db.getSavedWaypoints();
+    expect(w.createdAt).toBe(12345);
+    expect(w.accuracy).toBe(8);
+    expect((await db.getWaypointById(w.id))?.imageDataUrl).toBe(PNG_A);
+  });
+
+  it("does not duplicate waypoints when the same file is imported twice", async () => {
+    const file = fc([point(18, 59, { name: "A", createdAt: 1 }), point(19, 60, { name: "B", createdAt: 2 })]);
+    await db.importWaypoints(file);
+    const second = await db.importWaypoints(file);
+    expect(second).toEqual({ imported: 0, skipped: 0, duplicates: 2 });
+    expect(await db.getSavedWaypoints()).toHaveLength(2);
+  });
+
+  it("skips out-of-range, non-numeric and null-geometry features", async () => {
+    const result = await db.importWaypoints(
+      fc([
+        point(18, 59, { name: "ok" }),
+        point(18, 91),
+        point(200, 10),
+        point("18", "59"),
+        { type: "Feature", geometry: null, properties: {} },
+      ])
+    );
+    expect(result).toEqual({ imported: 1, skipped: 4, duplicates: 0 });
+  });
+
+  it("drops non-image data from imageDataUrl (no javascript:/remote URLs)", async () => {
+    await db.importWaypoints(fc([point(18, 59, { name: "x", imageDataUrl: "javascript:alert(1)" })]));
+    const [w] = await db.getSavedWaypoints();
+    expect(w.hasImage).toBeUndefined();
+  });
+
+  it("rejects files that are not FeatureCollections without writing anything", async () => {
+    await expect(db.importWaypoints(JSON.stringify({ foo: 1 }))).rejects.toThrow();
+    expect(await db.getSavedWaypoints()).toHaveLength(0);
+  });
+
+  it("deleting a waypoint also deletes its photo", async () => {
+    const id = await db.addWaypoint({ latitude: 1, longitude: 2, imageDataUrl: PNG_A });
+    await db.deleteWaypoint(id);
+    expect(await db.getWaypointImageBlob(id)).toBeUndefined();
   });
 });

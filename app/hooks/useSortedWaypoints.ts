@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import type { Waypoint } from "~/services/db";
 import {
-  getCurrentPosition,
+  acquirePosition,
   calculateDistance,
 } from "~/services/geolocation";
 
@@ -14,6 +14,8 @@ export function useSortedWaypoints(initialWaypoints: Waypoint[]) {
   const [isSortingEnabled, setIsSortingEnabled] = useState(false);
   const [userLocation, setUserLocation] =
     useState<GeolocationCoordinates | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [isLocating, setIsLocating] = useState(false);
 
   useEffect(() => {
     setWaypoints(initialWaypoints);
@@ -25,8 +27,11 @@ export function useSortedWaypoints(initialWaypoints: Waypoint[]) {
       return;
     }
 
+    setIsLocating(true);
+    setLocationError(null);
     try {
-      const position = await getCurrentPosition();
+      // Distance sorting tolerates a coarse fix; never wait forever.
+      const position = await acquirePosition({ desiredAccuracy: 100, maxWait: 30_000 });
       const { latitude, longitude } = position.coords;
       setUserLocation(position.coords);
 
@@ -42,8 +47,12 @@ export function useSortedWaypoints(initialWaypoints: Waypoint[]) {
       setWaypoints(waypointsWithDistances);
     } catch (error) {
       console.error("Error getting user location or sorting waypoints:", error);
-      // Handle location error (e.g., show a notification to the user)
+      setLocationError(
+        error instanceof Error ? error.message : "Could not get your location to sort by distance."
+      );
       setIsSortingEnabled(false); // Disable sorting if location is not available
+    } finally {
+      setIsLocating(false);
     }
   }, [isSortingEnabled, initialWaypoints]);
 
@@ -55,5 +64,12 @@ export function useSortedWaypoints(initialWaypoints: Waypoint[]) {
     setIsSortingEnabled((prev) => !prev);
   };
 
-  return { sortedWaypoints: waypoints, toggleSorting, isSortingEnabled, userLocation };
+  return {
+    sortedWaypoints: waypoints,
+    toggleSorting,
+    isSortingEnabled,
+    userLocation,
+    locationError,
+    isLocating,
+  };
 }

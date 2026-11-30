@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import type { Route } from "./+types/edit_waypoint";
 import { Form, redirect, useNavigate, useNavigation } from "react-router";
 import {
@@ -9,13 +9,13 @@ import {
 } from "~/services/db";
 import {
   calculateCompassDirection,
-  getCurrentPosition,
   translateToShorthand,
 } from "~/services/geolocation";
+import { useGeolocationFix } from "~/hooks/useGeolocationFix";
 import { Button } from "~/components/button";
 import { Input } from "~/components/input";
 import { Textarea } from "~/components/textarea";
-import { Field, Label } from "~/components/fieldset";
+import { Description, Field, Label } from "~/components/fieldset";
 import { ArrowLeftIcon } from "@heroicons/react/24/outline";
 import { Compass } from "lucide-react";
 import { useImageCapture } from "~/hooks/useImageCapture";
@@ -33,25 +33,7 @@ export const clientLoader = async ({ params }: Route.ClientLoaderArgs) => {
       return { error: "Waypoint not found." };
     }
 
-    // Fetch user location for compass calculation
-    let bearing = null;
-    let direction = null;
-    try {
-      const position = await getCurrentPosition({ timeout: 3000 });
-      const userLocation = {
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-      };
-      bearing = calculateCompassDirection(userLocation, {
-        latitude: waypoint.latitude,
-        longitude: waypoint.longitude,
-      });
-      direction = translateToShorthand(bearing);
-    } catch (err) {
-      console.warn("Could not get user location for compass:", err);
-    }
-
-    return { waypoint, bearing, direction, error: null };
+    return { waypoint, error: null };
   } catch (err) {
     return { error: "Failed to fetch waypoint data." };
   }
@@ -79,10 +61,16 @@ export const clientAction = async ({
     return { error: "Waypoint name is required." };
   }
 
+  // Field absent: leave altitude unchanged. Field emptied: remove altitude.
+  let altitude: number | null | undefined;
+  if (altitudeStr !== null) {
+    const parsed = Number(altitudeStr.replace(",", "."));
+    altitude = altitudeStr.trim() !== "" && Number.isFinite(parsed) ? parsed : null;
+  }
   const updates: WaypointUpdate = {
     name,
     notes,
-    altitude: altitudeStr ? parseFloat(altitudeStr) : undefined,
+    altitude,
     imageDataUrl: imageDataUrl,
   };
 
@@ -94,7 +82,13 @@ export const clientAction = async ({
   }
 };
 
-export default function EditWaypoint({
+export default function EditWaypointRoute(props: Route.ComponentProps) {
+  // Remount per waypoint so local form/photo state never leaks between waypoints,
+  // and loader revalidation never overwrites an unsaved new photo.
+  return <EditWaypoint key={props.loaderData.waypoint?.id ?? "none"} {...props} />;
+}
+
+function EditWaypoint({
   loaderData,
   actionData,
 }: Route.ComponentProps) {
@@ -102,13 +96,12 @@ export default function EditWaypoint({
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
 
-  const { waypoint, bearing, direction, error: loaderError } = loaderData;
+  const { waypoint, error: loaderError } = loaderData;
   const { error: actionError } = actionData || {};
   const error = loaderError || actionError;
 
   const {
     capturedImage,
-    setCapturedImage,
     imageError,
     isCapturing,
     videoRef,
@@ -119,13 +112,18 @@ export default function EditWaypoint({
     handleRemoveImageClick,
   } = useImageCapture(waypoint?.imageDataUrl ?? null);
 
-  useEffect(() => {
-    if (waypoint?.imageDataUrl) {
-      setCapturedImage(waypoint.imageDataUrl);
-    } else if (waypoint) {
-      setCapturedImage(null);
-    }
-  }, [waypoint, waypoint?.imageDataUrl, setCapturedImage]);
+  // Bearing from the user to this waypoint, computed in the background so the
+  // page never waits on GPS.
+  const fix = useGeolocationFix({ autoStart: true, desiredAccuracy: 50, maxWait: 30_000 });
+  const userCoords = fix.position?.coords;
+  const { bearing, direction } = useMemo(() => {
+    if (!userCoords || !waypoint) return { bearing: null, direction: null };
+    const b = calculateCompassDirection(
+      { latitude: userCoords.latitude, longitude: userCoords.longitude },
+      { latitude: waypoint.latitude, longitude: waypoint.longitude }
+    );
+    return { bearing: b, direction: translateToShorthand(b) };
+  }, [userCoords, waypoint]);
 
   useEffect(() => {
     return () => {
@@ -208,6 +206,7 @@ export default function EditWaypoint({
               defaultValue={waypoint.altitude ?? ""}
               placeholder="Enter altitude"
             />
+            <Description>GPS altitude is approximate.</Description>
           </Field>
         </div>
 

@@ -11,3 +11,5 @@
 .antigravitycli
 
 /dist
+
+*.log

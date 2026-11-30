@@ -31,3 +31,6 @@ jobs:
       - name: Build application
         run: npm run build
 
+      - name: Verify offline build
+        run: npm run verify:build
+
